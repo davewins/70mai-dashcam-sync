@@ -49,6 +49,13 @@ The counter increases by exactly 1 for every clip pair, and the rear clip shares
 recorded, for example `1790845997,A,51.98,-2.14,...,NO20261001-181229-008817F.MP4,0,0,0`. It is served over HTTP, so the
 tool reads only the tail with a Range request and gets the exact names of every recent clip.
 
+**The GPS log is also archived.** Each session the new part of `GPSData000001.txt` is saved as raw lines, one file per day
+(date taken from the clip named on each line): kept on the Pi in `<dest>/_gps/YYYY-MM-DD.txt` and pushed to the NAS as
+`<date>/gps.txt` beside the clip folders. The read position lives in `<dest>/_gps/state.json`, so interrupted runs resume;
+a pass is limited to 90 s so clip downloads are not starved, and it runs at the start and end of each session. The first
+run backfills whatever history the card still holds. If the log gets shorter (new card) it is read again from the start.
+These uploads do not send the MQTT new-clip message. Use this to put clips on a map. `--no-gps` turns it off.
+
 **Fallbacks.** Counters missing from the log (parking clips, no GPS fix) are found by guessing timestamps with cheap
 `HEAD` requests, since only the time part of the name is unknown. If the GPS file is not available at all, it falls
 back to that guessing for everything, which needs a `--seed`.

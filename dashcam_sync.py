@@ -176,6 +176,58 @@ def gps_motion(cam, min_counter, metres=40.0, max_bytes=32 << 20):
             maxd[n] = d
     return {n: (n not in first) or maxd[n] > metres for n in seen}
 
+def archive_gps(cam, a, budget=90.0, chunk=2 << 20):
+    """Keep every line of the dashcam's GPS log: append the new bytes to <dest>/_gps/YYYY-MM-DD.txt (the date is that of the
+    clip named on the line) and push each changed day to the NAS as <date>/gps.txt. The read position and the days still
+    to push are kept in <dest>/_gps/state.json, so an interrupted run carries on where it stopped. Never raises."""
+    try:
+        gdir = os.path.join(a.dest, "_gps"); os.makedirs(gdir, exist_ok=True)
+        sp = os.path.join(gdir, "state.json")
+        gs = json.load(open(sp)) if os.path.exists(sp) else {"offset": 0, "date": None, "dirty": []}
+        def gsave():
+            json.dump(gs, open(sp + ".tmp", "w")); os.replace(sp + ".tmp", sp)
+        size = cam.head(GPS_PATH)
+        if size and size > 0:
+            if size < gs["offset"]:
+                log(f"GPS archive: log shrank ({size} < {gs['offset']}): new card? reading it from the start"); gs["offset"] = 0
+            t0 = time.time(); got = 0
+            while gs["offset"] < size and time.time() - t0 < budget:
+                end = min(size, gs["offset"] + chunk)
+                c, r = cam.req("GET", GPS_PATH, {"Range": f"bytes={gs['offset']}-{end - 1}"}, timeout=30)
+                try:
+                    data = r.read(); ok = r.status in (200, 206)
+                finally:
+                    c.close()
+                if not ok: break
+                cut = data.rfind(b"\n") + 1
+                if cut == 0:
+                    if end < size: gs["offset"] = end        # a chunk with no line break at all: nothing sensible to keep
+                    break
+                days, last = {}, gs["date"]
+                pending = []                                   # lines seen before the first dated one
+                for ln in data[:cut].decode("latin-1").splitlines():
+                    m = GPS_NAME.search(ln)
+                    if m: last = m.group(2)[:4] + "-" + m.group(2)[4:6] + "-" + m.group(2)[6:8]
+                    if last is None: pending.append(ln); continue
+                    if pending: days.setdefault(last, []).extend(pending); pending = []
+                    days.setdefault(last, []).append(ln)
+                if pending: days.setdefault("undated", []).extend(pending)
+                for d, lines in days.items():
+                    with open(os.path.join(gdir, d + ".txt"), "ab") as f:
+                        f.write(("\n".join(lines) + "\n").encode("latin-1"))
+                    if d not in gs["dirty"] and d != "undated": gs["dirty"].append(d)
+                gs["date"] = last; gs["offset"] += cut; got += cut; gsave()
+            if got: log(f"GPS archive: saved {got // 1024} KB, now at {gs['offset']} of {size} bytes")
+        if gs["dirty"] and a.sftp and not a.dry_run:
+            for d in list(gs["dirty"]):
+                try:
+                    sftp_push(a.sftp, os.path.join(gdir, d + ".txt"), f"{d}/gps.txt")
+                    gs["dirty"].remove(d); gsave(); log(f"GPS archive: pushed {d}/gps.txt")
+                except OSError as e:
+                    log(f"GPS archive: push of {d} failed: {e}"); break
+    except Exception as e:
+        log(f"GPS archive failed: {e}")
+
 def download(cam, path, dest, size):
     part = dest + ".part"
     have = os.path.getsize(part) if os.path.exists(part) else 0
@@ -225,7 +277,7 @@ def sftp_push(target, local, remote_rel):
                        text=True, capture_output=True)
     if r.returncode != 0:
         raise OSError("sftp failed: " + (r.stderr or r.stdout).strip()[-300:])
-    if not remote_rel.startswith("_logs/"):
+    if not remote_rel.startswith("_logs/") and not remote_rel.endswith("/gps.txt"):
         announce_clip(remote, remote_rel, local)
 
 def announce_clip(remote, rel, local):
@@ -773,6 +825,8 @@ def main():
                 pusher.shutdown()
         return r and ok
 
+    if not a.no_gps:
+        archive_gps(cam, a)
     try:
       with ThreadPoolExecutor(8) as pool:
         while True:
@@ -791,6 +845,8 @@ def main():
         log(f"dashcam went away: {e}")
         sess_update("stopped")
         sys.exit(1)
+    if not a.no_gps:
+        archive_gps(cam, a)
     log("done")
 
 if __name__ == "__main__":
