@@ -49,6 +49,10 @@ The counter increases by exactly 1 for every clip pair, and the rear clip shares
 recorded, for example `1790845997,A,51.98,-2.14,...,NO20261001-181229-008817F.MP4,0,0,0`. It is served over HTTP, so the
 tool reads only the tail with a Range request and gets the exact names of every recent clip.
 
+**Parking and event clips are searched for in gaps.** They never appear in the GPS log, so they show up as a missing clip
+number between two known clips. When that happens the tool probes `PA`/`EV` file names for every second between the two
+clips (capped at 2 hours, a few minutes of probing) and downloads the clip if it finds it.
+
 **The GPS log is also archived.** Each session the new part of `GPSData000001.txt` is saved as raw lines, one file per day
 (date taken from the clip named on each line): kept on the Pi in `<dest>/_gps/YYYY-MM-DD.txt` and pushed to the NAS as
 `<date>/gps.txt` beside the clip folders. The read position lives in `<dest>/_gps/state.json`, so interrupted runs resume;

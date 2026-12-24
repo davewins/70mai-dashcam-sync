@@ -93,6 +93,23 @@ def find_next(cam, counter, prev_t, now, since, pool, anchors=(), max_search=0, 
         if r: return r
     return None
 
+def find_in_gap(cam, counter, t_lo, t_hi, pool, max_s=7200):
+    """A clip number is missing from the GPS log (parking/event clips are never in it) and the short search failed:
+    probe PA/EV names for every second between the previous clip and the next known one. Returns (prefix, time, size) or None."""
+    n = int(min((t_hi - t_lo).total_seconds(), max_s))
+    if n <= 0:
+        return None
+    def probe(c):
+        prefix, t = c
+        size = cam.head(path_for(prefix, t, counter, "F")[0])
+        return (prefix, t, size) if size is not None else None
+    cands = [(p, t_lo + dt.timedelta(seconds=i)) for i in range(n) for p in ("PA", "EV")]
+    for i in range(0, len(cands), 64):
+        for r in pool.map(probe, cands[i:i + 64]):
+            if r:
+                return r
+    return None
+
 GPS_PATH = "///mnt/sd/GPSData000001.txt"
 GPS_NAME = re.compile(r"\b(NO|PA|EV)(\d{8}-\d{6})-(\d{6})F\.MP4")
 
@@ -646,6 +663,10 @@ def main():
                         if r:
                             add(*r); n += 1; continue
                         k = min(later)
+                        log(f"clip #{nxt} not in GPS log; searching the {gps[k][1] - state['prev_t']} gap for a parking/event clip")
+                        r = find_in_gap(cam, nxt, state["prev_t"] + dt.timedelta(seconds=1), gps[k][1], pool)
+                        if r:
+                            add(*r); n += 1; continue
                         log(f"clip(s) #{nxt}..#{k-1} not in GPS log and not found; skipping")
                         state["counter"] = k - 1
                     prefix, t = gps[k]
